@@ -10,31 +10,50 @@ const MAX_ITERACIONES = 500;
 
 // ── Fechas ───────────────────────────────────────────────────────────────────
 
-/** Suma un mes calendario respetando el fin de mes (31 ene → 28/29 feb). */
-function sumarMes(fecha, meses) {
-  const dia = fecha.getDate();
+/** Día ancla válido (1-31) o null si no sirve. */
+function normalizarAncla(diaAncla) {
+  const n = Number(diaAncla);
+  return Number.isInteger(n) && n >= 1 && n <= 31 ? n : null;
+}
+
+/**
+ * Suma meses calendario conservando el día ANCLA de la recurrencia.
+ *
+ * Sin ancla se recortaba al último día del mes y el recorte se arrastraba para
+ * siempre: 30 dic → 30 ene → 28 feb → 28 mar → 28 abr... Con `dia_ancla = 30`
+ * el salto vuelve al 30 cuando el mes lo permite: 30 dic → 30 ene → 28 feb →
+ * 30 mar. Se calcula en UTC para que el resultado no dependa del TZ de la
+ * máquina (Netlify corre en UTC, pero en local puede ser otra).
+ */
+function sumarMes(fecha, meses, diaAncla = null) {
+  const dia = normalizarAncla(diaAncla) ?? fecha.getUTCDate();
   const destino = new Date(fecha);
-  destino.setDate(1);
-  destino.setMonth(destino.getMonth() + meses);
-  const ultimoDia = new Date(destino.getFullYear(), destino.getMonth() + 1, 0).getDate();
-  destino.setDate(Math.min(dia, ultimoDia));
+  destino.setUTCDate(1);
+  destino.setUTCMonth(destino.getUTCMonth() + meses);
+  const ultimoDia = new Date(
+    Date.UTC(destino.getUTCFullYear(), destino.getUTCMonth() + 1, 0)
+  ).getUTCDate();
+  destino.setUTCDate(Math.min(dia, ultimoDia));
   return destino;
 }
 
-/** Siguiente ocurrencia de un recordatorio a partir de su fecha actual. */
-export function siguienteOcurrencia(fechaHora, recurrencia) {
+/**
+ * Siguiente ocurrencia de un recordatorio a partir de su fecha actual.
+ * `diaAncla` solo aplica a la recurrencia mensual.
+ */
+export function siguienteOcurrencia(fechaHora, recurrencia, diaAncla = null) {
   const fecha = new Date(fechaHora);
   if (Number.isNaN(fecha.getTime())) return null;
 
   switch (recurrencia) {
     case 'diario':
-      fecha.setDate(fecha.getDate() + 1);
+      fecha.setUTCDate(fecha.getUTCDate() + 1);
       return fecha;
     case 'semanal':
-      fecha.setDate(fecha.getDate() + 7);
+      fecha.setUTCDate(fecha.getUTCDate() + 7);
       return fecha;
     case 'mensual':
-      return sumarMes(fecha, 1);
+      return sumarMes(fecha, 1, diaAncla);
     default:
       return null;
   }
@@ -50,15 +69,21 @@ export function siguienteOcurrencia(fechaHora, recurrencia) {
  * recordatorio mensual cuya fecha todavía era futura, el ciclo de avisos lo
  * reprogramaba a la MISMA fecha y lo reenviaba cada 5 minutos (bucle infinito).
  */
-export function proximaFechaFutura(fechaHora, recurrencia, desde = new Date(), maxIteraciones = MAX_ITERACIONES) {
+export function proximaFechaFutura(
+  fechaHora,
+  recurrencia,
+  desde = new Date(),
+  diaAncla = null,
+  maxIteraciones = MAX_ITERACIONES
+) {
   const actual = new Date(fechaHora);
   if (Number.isNaN(actual.getTime())) return null;
 
-  let fecha = siguienteOcurrencia(actual, recurrencia);
+  let fecha = siguienteOcurrencia(actual, recurrencia, diaAncla);
   if (!fecha) return null;
 
   for (let i = 0; i < maxIteraciones && fecha <= desde; i += 1) {
-    const siguiente = siguienteOcurrencia(fecha, recurrencia);
+    const siguiente = siguienteOcurrencia(fecha, recurrencia, diaAncla);
     if (!siguiente) return null;
     fecha = siguiente;
   }
@@ -78,12 +103,22 @@ let estadoVencidoSoportado = true;
 async function recuperarRecurrenciasPerdidas(ahora, resumen, log) {
   const limite = new Date(ahora.getTime() - VENTANA_GRACIA_MS).toISOString();
 
-  const { data, error } = await supabase
-    .from('recordatorios')
-    .select('id, titulo, fecha_hora, recurrencia')
-    .eq('estado', ESTADOS.pendiente)
-    .neq('recurrencia', 'ninguna')
-    .lt('fecha_hora', limite);
+  const consulta = (columnas) =>
+    supabase
+      .from('recordatorios')
+      .select(columnas)
+      .eq('estado', ESTADOS.pendiente)
+      .neq('recurrencia', 'ninguna')
+      .lt('fecha_hora', limite);
+
+  let { data, error } = await consulta('id, titulo, fecha_hora, recurrencia, dia_ancla');
+
+  // Si la migración de dia_ancla aún no se ejecutó, PostgREST falla por
+  // columna inexistente: se reintenta sin el ancla en vez de dejar de
+  // recuperar recurrencias.
+  if (error && /dia_ancla/i.test(error.message)) {
+    ({ data, error } = await consulta('id, titulo, fecha_hora, recurrencia'));
+  }
 
   if (error) {
     log(`❌ No se pudieron revisar recurrencias atrasadas: ${error.message}`);
@@ -91,7 +126,7 @@ async function recuperarRecurrenciasPerdidas(ahora, resumen, log) {
   }
 
   for (const rec of data || []) {
-    const proxima = proximaFechaFutura(rec.fecha_hora, rec.recurrencia, ahora);
+    const proxima = proximaFechaFutura(rec.fecha_hora, rec.recurrencia, ahora, rec.dia_ancla);
     if (!proxima) continue;
 
     const { error: errUpd } = await supabase
@@ -198,7 +233,7 @@ async function enviarAvisosPendientes(ahora, resumen, log) {
     // Avanzamos el estado aunque algún canal falle: evita reenviar el mismo
     // aviso en bucle. Los fallos quedan registrados en logs_envios.
     if (rec.recurrencia && rec.recurrencia !== 'ninguna') {
-      const proxima = proximaFechaFutura(rec.fecha_hora, rec.recurrencia, ahora);
+      const proxima = proximaFechaFutura(rec.fecha_hora, rec.recurrencia, ahora, rec.dia_ancla);
       const cambios = proxima
         ? { fecha_hora: proxima.toISOString(), estado: ESTADOS.pendiente, confirmacion_enviada: true }
         : { estado: ESTADOS.enviado, confirmacion_enviada: true };

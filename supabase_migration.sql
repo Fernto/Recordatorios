@@ -77,5 +77,63 @@ CREATE POLICY "servidor inserta logs" ON public.logs_envios
 
 REVOKE SELECT, UPDATE, DELETE ON public.logs_envios FROM anon, authenticated;
 
--- 5) Que PostgREST vea de inmediato la tabla y el constraint nuevos.
+-- 5) Día ancla de las recurrencias mensuales.
+--    Sin esta columna, un recordatorio del día 30 saltaba a 28 en febrero y
+--    se quedaba en 28 para siempre (28 feb → 28 mar → 28 abr…). `dia_ancla`
+--    guarda el día elegido (1-31, en UTC, igual que el cálculo del worker).
+ALTER TABLE public.recordatorios
+  ADD COLUMN IF NOT EXISTS dia_ancla SMALLINT;
+
+ALTER TABLE public.recordatorios
+  DROP CONSTRAINT IF EXISTS recordatorios_dia_ancla_check;
+ALTER TABLE public.recordatorios
+  ADD CONSTRAINT recordatorios_dia_ancla_check
+  CHECK (dia_ancla IS NULL OR (dia_ancla BETWEEN 1 AND 31));
+
+COMMENT ON COLUMN public.recordatorios.dia_ancla IS
+  'Día del mes (1-31, UTC) al que se ancla una recurrencia mensual. NULL = usar el día de fecha_hora.';
+
+-- Backfill: las filas existentes toman el día de su fecha actual. Las que ya
+-- pasaron por febrero conservan el día recortado; se puede corregir a mano.
+UPDATE public.recordatorios
+   SET dia_ancla = EXTRACT(DAY FROM fecha_hora AT TIME ZONE 'UTC')::smallint
+ WHERE dia_ancla IS NULL
+   AND recurrencia = 'mensual';
+
+-- Altas nuevas (app web o API): se rellena solo si viene vacío. Al reprogramar
+-- desde el worker no se toca, que es justo lo que conserva el ancla.
+CREATE OR REPLACE FUNCTION public.tg_dia_ancla() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.dia_ancla IS NULL AND NEW.recurrencia = 'mensual' THEN
+    NEW.dia_ancla := EXTRACT(DAY FROM NEW.fecha_hora AT TIME ZONE 'UTC')::smallint;
+  END IF;
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_dia_ancla ON public.recordatorios;
+CREATE TRIGGER trg_dia_ancla
+  BEFORE INSERT OR UPDATE OF fecha_hora, recurrencia
+  ON public.recordatorios
+  FOR EACH ROW EXECUTE FUNCTION public.tg_dia_ancla();
+
+-- 6) La vista tiene que exponer dia_ancla: el worker la lee con SELECT *.
+DROP VIEW IF EXISTS public.v_recordatorios_pendientes;
+CREATE VIEW public.v_recordatorios_pendientes
+  WITH (security_invoker = on) AS
+SELECT
+  id, titulo, descripcion, fecha_hora, anticipacion,
+  recurrencia, canal, destinatario_wa, destinatario_email,
+  estado, confirmacion_enviada, created_at,
+  dia_ancla
+FROM public.recordatorios
+WHERE
+  estado = 'pendiente'
+  AND (fecha_hora - anticipacion::double precision * '00:01:00'::interval) <= now()
+  AND fecha_hora > (now() - '01:00:00'::interval);
+
+GRANT SELECT ON public.v_recordatorios_pendientes TO anon, authenticated;
+
+-- 7) Que PostgREST vea de inmediato la tabla, el constraint y la columna nuevos.
+--    Ejecutar como sentencia suelta (fuera de BEGIN/COMMIT).
 NOTIFY pgrst, 'reload schema';
