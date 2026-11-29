@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS public.recordatorios (
   estado                TEXT        DEFAULT 'pendiente'
                         CHECK (estado IN ('pendiente','enviado','cancelado','vencido')),
   confirmacion_enviada  BOOLEAN     DEFAULT false,
+  -- Día del mes (1-31, UTC) al que se ancla una recurrencia mensual:
+  -- 30 dic → 30 ene → 28 feb → 30 mar (sin ancla se quedaría en 28).
+  dia_ancla             SMALLINT    CHECK (dia_ancla IS NULL OR (dia_ancla BETWEEN 1 AND 31)),
   created_at            TIMESTAMPTZ DEFAULT now()
 );
 
@@ -53,6 +56,25 @@ REVOKE DELETE ON public.recordatorios FROM anon, authenticated;
 -- recordatorios (incluidos correos y teléfonos). Si el sitio es público, añade
 -- login antes de guardar datos de terceros.
 
+-- ── 3b. Día ancla automático en altas nuevas ───────────────────────────────
+-- Si la app crea un mensual sin dia_ancla, se toma el día de fecha_hora. Al
+-- reprogramar desde el worker (UPDATE de fecha_hora) NO se recalcula: eso es lo
+-- que conserva el día original al pasar por febrero.
+CREATE OR REPLACE FUNCTION public.tg_dia_ancla() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.dia_ancla IS NULL AND NEW.recurrencia = 'mensual' THEN
+    NEW.dia_ancla := EXTRACT(DAY FROM NEW.fecha_hora AT TIME ZONE 'UTC')::smallint;
+  END IF;
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_dia_ancla ON public.recordatorios;
+CREATE TRIGGER trg_dia_ancla
+  BEFORE INSERT OR UPDATE OF fecha_hora, recurrencia
+  ON public.recordatorios
+  FOR EACH ROW EXECUTE FUNCTION public.tg_dia_ancla();
+
 -- ── 4. Vista de pendientes por enviar ───────────────────────────────────────
 -- security_invoker=on: la vista se evalúa con los permisos del llamante, así que
 -- las políticas RLS de arriba se aplican de verdad.
@@ -61,7 +83,7 @@ CREATE OR REPLACE VIEW public.v_recordatorios_pendientes
 SELECT
   id, titulo, descripcion, fecha_hora, anticipacion,
   recurrencia, canal, destinatario_wa, destinatario_email,
-  estado, confirmacion_enviada, created_at
+  estado, confirmacion_enviada, created_at, dia_ancla
 FROM public.recordatorios
 WHERE
   estado = 'pendiente'
