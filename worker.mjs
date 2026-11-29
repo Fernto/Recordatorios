@@ -23,7 +23,7 @@ function normalizarAncla(diaAncla) {
  * siempre: 30 dic → 30 ene → 28 feb → 28 mar → 28 abr... Con `dia_ancla = 30`
  * el salto vuelve al 30 cuando el mes lo permite: 30 dic → 30 ene → 28 feb →
  * 30 mar. Se calcula en UTC para que el resultado no dependa del TZ de la
- * máquina (Netlify corre en UTC, pero en local puede ser otra).
+ * máquina (Vercel corre en UTC, pero en local puede ser otra).
  */
 function sumarMes(fecha, meses, diaAncla = null) {
   const dia = normalizarAncla(diaAncla) ?? fecha.getUTCDate();
@@ -268,7 +268,7 @@ async function enviarAvisosPendientes(ahora, resumen, log) {
 /**
  * Un ciclo completo de trabajo: recuperar recurrencias atrasadas, vencer
  * recordatorios que ya no aplican, enviar confirmaciones y enviar avisos.
- * Lo usan tanto cron.mjs como la función serverless de Netlify.
+ * Lo usan tanto cron.mjs como la función serverless de Vercel.
  */
 export async function procesarCiclo({ ahora = new Date(), log } = {}) {
   const registrar = log || ((mensaje) => console.log(mensaje));
