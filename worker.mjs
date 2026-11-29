@@ -41,12 +41,21 @@ export function siguienteOcurrencia(fechaHora, recurrencia) {
 }
 
 /**
- * Avanza la recurrencia hasta la primera ocurrencia futura.
- * Así una recurrencia no se queda atascada si el worker estuvo caído varios días.
+ * Calcula la SIGUIENTE ocurrencia de una recurrencia: siempre posterior a la
+ * fecha guardada y, si el worker estuvo caído, a la primera que caiga después
+ * de `desde`.
+ *
+ * Se parte siempre de `siguienteOcurrencia(actual)`. Antes se partía de la
+ * fecha guardada y solo se avanzaba mientras estuviera en el pasado: con un
+ * recordatorio mensual cuya fecha todavía era futura, el ciclo de avisos lo
+ * reprogramaba a la MISMA fecha y lo reenviaba cada 5 minutos (bucle infinito).
  */
 export function proximaFechaFutura(fechaHora, recurrencia, desde = new Date(), maxIteraciones = MAX_ITERACIONES) {
-  let fecha = new Date(fechaHora);
-  if (Number.isNaN(fecha.getTime())) return null;
+  const actual = new Date(fechaHora);
+  if (Number.isNaN(actual.getTime())) return null;
+
+  let fecha = siguienteOcurrencia(actual, recurrencia);
+  if (!fecha) return null;
 
   for (let i = 0; i < maxIteraciones && fecha <= desde; i += 1) {
     const siguiente = siguienteOcurrencia(fecha, recurrencia);
@@ -54,7 +63,8 @@ export function proximaFechaFutura(fechaHora, recurrencia, desde = new Date(), m
     fecha = siguiente;
   }
 
-  return fecha > desde ? fecha : null;
+  // Garantía anti-bucle: nunca devolver la misma fecha que ya estaba guardada.
+  return fecha > actual ? fecha : null;
 }
 
 // ── Fases del ciclo ──────────────────────────────────────────────────────────
