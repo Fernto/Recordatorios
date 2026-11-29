@@ -31,28 +31,47 @@ export default async function handler(req, res) {
 
   const inicio = Date.now();
 
+  let resumen;
   try {
-    const resumen = await procesarCiclo({ ahora: new Date() });
-
-    console.log(
-      `[check-reminders] confirmaciones=${resumen.confirmaciones.length} ` +
-        `avisos=${resumen.avisos.length} recuperados=${resumen.recuperados.length} ` +
-        `vencidos=${resumen.vencidos.length} en ${Date.now() - inicio} ms`
-    );
-
-    return res.status(200).json({
-      ok: true,
-      duracion_ms: Date.now() - inicio,
-      confirmaciones: resumen.confirmaciones.length,
-      avisos: resumen.avisos.length,
-      recuperados: resumen.recuperados.length,
-      vencidos: resumen.vencidos.length,
-      detalles: resumen,
-    });
+    resumen = await procesarCiclo({ ahora: new Date() });
   } catch (error) {
     console.error('[check-reminders] error:', error);
     return res.status(500).json({ ok: false, error: error.message });
   }
+
+  const duracion = Date.now() - inicio;
+  const conteos = {
+    confirmaciones: resumen.confirmaciones.length,
+    avisos: resumen.avisos.length,
+    recuperados: resumen.recuperados.length,
+    vencidos: resumen.vencidos.length,
+  };
+
+  console.log(
+    `[check-reminders] confirmaciones=${conteos.confirmaciones} ` +
+      `avisos=${conteos.avisos} recuperados=${conteos.recuperados} ` +
+      `vencidos=${conteos.vencidos} errores=${resumen.errores?.length || 0} en ${duracion} ms`
+  );
+
+  // El worker no lanza: cada fase anota su falla y sigue con las demás. Si
+  // alguna fase no pudo hablar con Supabase, el ciclo quedó incompleto y el
+  // cron tiene que marcarlo como fallo, no como éxito con ceros.
+  if (resumen.errores?.length) {
+    return res.status(500).json({
+      ok: false,
+      error: 'El ciclo no se pudo completar',
+      fallos: resumen.errores,
+      duracion_ms: duracion,
+      ...conteos,
+    });
+  }
+
+  return res.status(200).json({
+    ok: true,
+    duracion_ms: duracion,
+    ...conteos,
+    detalles: resumen,
+  });
 }
 
 // Enviar varios correos puede tardar; el límite duro lo pone el plan.

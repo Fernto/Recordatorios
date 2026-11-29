@@ -121,6 +121,7 @@ async function recuperarRecurrenciasPerdidas(ahora, resumen, log) {
   }
 
   if (error) {
+    resumen.errores.push({ fase: 'recurrencias', mensaje: error.message });
     log(`❌ No se pudieron revisar recurrencias atrasadas: ${error.message}`);
     return;
   }
@@ -157,6 +158,7 @@ async function vencerRecordatoriosAtrasados(ahora, resumen, log) {
     .lt('fecha_hora', limite);
 
   if (error) {
+    resumen.errores.push({ fase: 'vencimiento', mensaje: error.message });
     log(`❌ No se pudieron revisar recordatorios atrasados: ${error.message}`);
     return;
   }
@@ -176,6 +178,7 @@ async function vencerRecordatoriosAtrasados(ahora, resumen, log) {
           'Ejecuta supabase_migration.sql para habilitarlo (se sigue trabajando sin él).'
       );
     } else {
+      resumen.errores.push({ fase: 'vencimiento', mensaje: errUpd.message });
       log(`❌ No se pudieron marcar recordatorios vencidos: ${errUpd.message}`);
     }
     return;
@@ -197,6 +200,7 @@ async function enviarConfirmacionesPendientes(resumen, log) {
     .limit(20);
 
   if (error) {
+    resumen.errores.push({ fase: 'confirmaciones', mensaje: error.message });
     log(`❌ No se pudieron buscar confirmaciones pendientes: ${error.message}`);
     return;
   }
@@ -219,6 +223,7 @@ async function enviarAvisosPendientes(ahora, resumen, log) {
   const { data, error } = await supabase.from('v_recordatorios_pendientes').select('*');
 
   if (error) {
+    resumen.errores.push({ fase: 'avisos', mensaje: error.message });
     log(`❌ No se pudieron consultar los recordatorios pendientes: ${error.message}`);
     return;
   }
@@ -267,7 +272,7 @@ async function enviarAvisosPendientes(ahora, resumen, log) {
  */
 export async function procesarCiclo({ ahora = new Date(), log } = {}) {
   const registrar = log || ((mensaje) => console.log(mensaje));
-  const resumen = { recuperados: [], vencidos: [], confirmaciones: [], avisos: [] };
+  const resumen = { recuperados: [], vencidos: [], confirmaciones: [], avisos: [], errores: [] };
 
   await recuperarRecurrenciasPerdidas(ahora, resumen, registrar);
   await vencerRecordatoriosAtrasados(ahora, resumen, registrar);
