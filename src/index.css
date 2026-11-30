@@ -669,19 +669,6 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover { opacity:
   flex-shrink: 0;
 }
 
-/* ── Ocultar badge/widget de Netlify ──────────────────────────── */
-#netlify-badge,
-.netlify-badge,
-[class*="netlify-drawer"],
-[data-netlify-drawer],
-iframe[src*="netlify.app"],
-div[data-testid="badge"] {
-  display: none !important;
-  visibility: hidden !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-
 /* ── Responsive: tablets ──────────────────────────────────────── */
 @media (max-width: 900px) {
   .app-main { grid-template-columns: 1fr; gap: 18px; }

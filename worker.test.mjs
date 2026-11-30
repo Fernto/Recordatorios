@@ -10,7 +10,7 @@ process.env.VITE_SUPABASE_ANON_KEY ||= 'clave-de-prueba-no-usada';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const { proximaFechaFutura, siguienteOcurrencia } = await import('./worker.mjs');
+const { proximaFechaFutura, siguienteOcurrencia, procesarCiclo } = await import('./worker.mjs');
 
 const iso = (fecha) => (fecha ? fecha.toISOString() : null);
 const dia = (fechaIso) => fechaIso.slice(0, 10);
@@ -154,4 +154,25 @@ test('12 reprogramaciones seguidas: nunca repite ni retrocede', () => {
 
   assert.ok(saltos.includes('2027-02-28'), 'pasa por febrero recortado');
   assert.ok(saltos.includes('2027-03-31'), 'y vuelve al 31 en marzo');
+});
+
+test('sin SUPABASE_SERVICE_ROLE_KEY el ciclo falla nombrando la variable', async () => {
+  const previo = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  try {
+    await assert.rejects(
+      () => procesarCiclo({ ahora: new Date('2026-12-01T00:00:00Z'), log: () => {} }),
+      (error) => {
+        assert.match(
+          error.message,
+          /SUPABASE_SERVICE_ROLE_KEY/,
+          'el error debe nombrar la variable que falta'
+        );
+        return true;
+      }
+    );
+  } finally {
+    if (previo !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = previo;
+  }
 });

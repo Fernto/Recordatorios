@@ -23,7 +23,7 @@ function normalizarAncla(diaAncla) {
  * siempre: 30 dic → 30 ene → 28 feb → 28 mar → 28 abr... Con `dia_ancla = 30`
  * el salto vuelve al 30 cuando el mes lo permite: 30 dic → 30 ene → 28 feb →
  * 30 mar. Se calcula en UTC para que el resultado no dependa del TZ de la
- * máquina (Netlify corre en UTC, pero en local puede ser otra).
+ * máquina (Vercel corre en UTC, pero en local puede ser otra).
  */
 function sumarMes(fecha, meses, diaAncla = null) {
   const dia = normalizarAncla(diaAncla) ?? fecha.getUTCDate();
@@ -263,9 +263,21 @@ async function enviarAvisosPendientes(ahora, resumen, log) {
 /**
  * Un ciclo completo de trabajo: recuperar recurrencias atrasadas, vencer
  * recordatorios que ya no aplican, enviar confirmaciones y enviar avisos.
- * Lo usan tanto cron.mjs como la función serverless de Netlify.
+ * Lo usan tanto cron.mjs como la función serverless de Vercel.
  */
 export async function procesarCiclo({ ahora = new Date(), log } = {}) {
+  // Sin la service role key `db.mjs` cae a la clave anónima y RLS bloquea los
+  // UPDATE del ciclo (marcar enviado, reprogramar, vencer). El error que devuelve
+  // Postgres en ese caso no dice qué variable falta, así que lo comprobamos
+  // antes de tocar la base y nombramos la variable.
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    throw new Error(
+      'Falta SUPABASE_SERVICE_ROLE_KEY en el entorno del servidor: sin esa variable el ' +
+        'ciclo trabaja con la clave anónima y RLS bloquea marcar enviado, reprogramar y ' +
+        'vencer. Cargala en Vercel → Settings → Environment Variables (Production y Preview).'
+    );
+  }
+
   const registrar = log || ((mensaje) => console.log(mensaje));
   const resumen = { recuperados: [], vencidos: [], confirmaciones: [], avisos: [] };
 

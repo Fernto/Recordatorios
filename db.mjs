@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { createClient } from '@supabase/supabase-js';
 import WebSocket from 'ws';
 
-// ── Cliente Supabase del SERVIDOR (worker, funciones Netlify, dev middleware) ──
+// ── Cliente Supabase del SERVIDOR (worker, funciones de Vercel, dev middleware) ──
 // Nunca llega al navegador: este archivo no se importa desde src/.
 const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
 

@@ -11,10 +11,10 @@ Aplicación full-stack para crear, programar y despachar recordatorios por **cor
 1. **Frontend SPA (React + Vite)**: formulario, listado, filtros y cancelación. Interfaz oscura de alto contraste con un único acento índigo (sistema de diseño *Ink & Indigo*, ver sección 10). Habla **directamente** con Supabase (no hay API propia de CRUD).
 2. **Supabase (PostgreSQL)**: tabla `recordatorios`, tabla `logs_envios` y la vista `v_recordatorios_pendientes`.
 3. **Motor de envío**: una sola implementación (`worker.mjs` + `mailer.mjs`) ejecutada desde dos sitios intercambiables:
+   - `api/check-reminders.mjs`, invocado por el cron de Vercel declarado en `vercel.json` (cada 5 min).
    - `cron.mjs`, proceso Node continuo (VPS / Render / Railway).
-   - `netlify/functions/check-reminders.mjs`, invocado por el scheduler declarado en `netlify.toml` (cada 5 min).
 
-> **Regla de oro:** la lógica de envío vive **una sola vez** en `mailer.mjs` + `worker.mjs`. `cron.mjs` y las funciones de Netlify son adaptadores finos. No dupliques plantillas, ICS ni reglas de recurrencia.
+> **Regla de oro:** la lógica de envío vive **una sola vez** en `mailer.mjs` + `worker.mjs`. `cron.mjs` y `api/check-reminders.mjs` son adaptadores finos. No dupliques plantillas, ICS ni reglas de recurrencia.
 
 ---
 
@@ -35,12 +35,12 @@ flowchart TD
         W -->|lee/escribe| DB
     end
 
+    CronVercel[Vercel Cron · cada 5 min] --> FN[api/check-reminders.mjs]
     CronDaemon[cron.mjs · cada 1 min] --> W
-    CronHTTP[cron externo · cada 1 min] --> FN[check-reminders.mjs]
     FN --> W
 ```
 
-**Puntos de entrada:** SPA (Vite), `cron.mjs`, `send-confirmation.mjs`, `check-reminders.mjs`.
+**Puntos de entrada:** SPA (Vite), `cron.mjs`, `api/send-confirmation.mjs`, `api/check-reminders.mjs`.
 **Núcleo compartido:** `db.mjs`, `mailer.mjs`, `worker.mjs`.
 
 ---
@@ -56,9 +56,9 @@ Recordatorios/
 ├── mailer.mjs               # SMTP, plantillas HTML, ICS, WhatsApp y confirmación idempotente
 ├── worker.mjs               # Ciclo completo: recurrencias, vencidos, confirmaciones y avisos
 ├── cron.mjs                 # Planificador (node-cron) + keep-alive de Supabase
-├── netlify.toml             # Build, redirects y bundler esbuild de funciones
-├── netlify/functions/
-│   ├── check-reminders.mjs  # Adaptador HTTP del ciclo (para cron externo)
+├── vercel.json              # Build de Vite + cron cada 5 min hacia /api/check-reminders
+├── api/
+│   ├── check-reminders.mjs  # Adaptador HTTP del ciclo: envuelve procesarCiclo
 │   └── send-confirmation.mjs# Endpoint de confirmación inmediata (solo acepta { id })
 ├── index.html               # Entrada HTML
 ├── package.json             # Scripts y dependencias
@@ -87,6 +87,7 @@ Recordatorios/
 | `fecha_hora` | `TIMESTAMPTZ` NOT NULL | Fecha y hora del evento |
 | `anticipacion` | `INTEGER` default 60 | Minutos de antelación del aviso |
 | `recurrencia` | `TEXT` | `ninguna` \| `diario` \| `semanal` \| `mensual` |
+| `dia_ancla` | `SMALLINT` | Día del mes original (1-31). Lo rellena el trigger `trg_dia_ancla`; el worker solo lo **lee** para no perder el día en meses cortos. |
 | `canal` | `TEXT` | `email` \| `whatsapp` \| `ambos` |
 | `destinatario_wa` | `TEXT` | Números con código de país, separados por coma |
 | `destinatario_email` | `TEXT` | Correos separados por coma |
@@ -139,12 +140,12 @@ SMTP_PASS=<app-password-de-16-caracteres>
 EMAIL_FROM_NAME=Recordatorios
 
 # Seguridad de endpoints (opcionales)
-CRON_SECRET=                        # exigido por check-reminders si está definido
+CRON_SECRET=                        # exigido por /api/check-reminders si está definido (Vercel lo manda solo)
 CONFIRMATION_API_TOKEN=             # permite llamadas servidor-a-servidor al endpoint de confirmación
 ```
 
 - Solo las `VITE_*` se exponen al navegador. **Nunca** pongas `SMTP_PASS`, `CALLMEBOT_API_KEY` o la service role en una variable `VITE_*`.
-- `db.mjs` llama a `dotenv/config`, así que `cron.mjs`, las funciones y el dev server cargan `.env` automáticamente. En Netlify las variables las inyecta la plataforma (no hay `.env`).
+- `db.mjs` llama a `dotenv/config`, así que `cron.mjs`, las funciones y el dev server cargan `.env` automáticamente. En Vercel las inyecta la plataforma: `.env` está ignorado por git y **no llega al build**, así que las `VITE_*` tienen que estar cargadas en el proyecto.
 - Gmail exige verificación en 2 pasos y una **App Password** de 16 caracteres.
 - `.env.example` documenta todas las claves sin valores reales.
 
@@ -158,10 +159,11 @@ CONFIRMATION_API_TOKEN=             # permite llamadas servidor-a-servidor al en
 | `npm run cron` | Worker continuo: revisa cada minuto y hace keep-alive a medianoche |
 | `npm run build` | Compila a `/dist` |
 | `npm run preview` | Sirve el build localmente |
+| `npm test` | Tests del motor con `node:test` (recurrencias y anclaje del día) |
 
-No hay tests, linter ni typecheck configurados. La verificación habitual es `npm run build` y una prueba manual del flujo.
+No hay linter ni typecheck configurados. La verificación habitual es `npm test`, `npm run build` y una prueba manual del flujo.
 
-> **El aviso no lo envía el navegador.** Al crear un recordatorio solo se dispara la **confirmación** (vía `/api/send-confirmation`). El correo de aviso lo manda un ciclo del worker, así que sin `npm run cron` en local (o el cron de Netlify en producción) llega el primer correo y **nunca** el segundo. Síntoma típico: "la confirmación llega, el aviso no".
+> **El aviso no lo envía el navegador.** Al crear un recordatorio solo se dispara la **confirmación** (vía `/api/send-confirmation`). El correo de aviso lo manda un ciclo del worker, así que sin `npm run cron` en local (o el cron de Vercel en producción) llega el primer correo y **nunca** el segundo. Síntoma típico: "la confirmación llega, el aviso no".
 
 ---
 
@@ -188,9 +190,9 @@ Cliente Supabase del servidor. Usa `SUPABASE_SERVICE_ROLE_KEY` si existe y, si n
 ### `worker.mjs`
 | Export | Función |
 |---|---|
-| `siguienteOcurrencia(fecha, recurrencia)` | Suma un periodo respetando fin de mes |
-| `proximaFechaFutura(fecha, recurrencia, desde)` | Avanza hasta la primera ocurrencia futura (máx. 500 saltos) |
-| `procesarCiclo({ ahora, log })` | Ejecuta las cuatro fases y devuelve un resumen |
+| `siguienteOcurrencia(fecha, recurrencia, diaAncla)` | Suma un periodo; en mensuales respeta `dia_ancla` (31 ene → 28 feb → 31 mar) |
+| `proximaFechaFutura(fecha, recurrencia, desde, diaAncla)` | Avanza hasta la primera ocurrencia **estrictamente posterior** a `desde` (máx. 500 saltos) |
+| `procesarCiclo({ ahora, log })` | Ejecuta las cuatro fases y devuelve el resumen, con `errores[]` si alguna falló |
 | `VENTANA_GRACIA_MS` | 1 hora, alineada con la vista SQL |
 
 ---
@@ -213,7 +215,7 @@ UPDATE recordatorios SET confirmacion_enviada = true
 WHERE id = :id AND confirmacion_enviada = false AND estado = 'pendiente'
 ```
 
-- Si el `UPDATE` no afecta filas, otro proceso ya la envió → se salta (sin duplicados, incluso con cron y Netlify activos a la vez).
+- Si el `UPDATE` no afecta filas, otro proceso ya la envió → se salta (sin duplicados, incluso con `cron.mjs` y el cron de Vercel activos a la vez).
 - Si el envío SMTP falla, la marca **se libera** (`false`) y el worker reintenta en el siguiente minuto.
 - Canales sin email (`whatsapp`) solo dejan la marca en `true`.
 - Las ocurrencias siguientes de una recurrencia **no** reenvían confirmación: al reprogramar se conserva `confirmacion_enviada = true`.
@@ -234,7 +236,7 @@ WHERE id = :id AND confirmacion_enviada = false AND estado = 'pendiente'
 
 ### `POST /api/send-confirmation`
 
-Dev: middleware de `vite.config.js` → **el mismo handler** de Netlify. Prod: redirect de `netlify.toml` a `/.netlify/functions/send-confirmation`.
+Dev: middleware de `vite.config.js` → **el mismo handler**. Prod: `api/send-confirmation.mjs` como función Node de Vercel.
 
 ```json
 // request
@@ -248,11 +250,13 @@ Dev: middleware de `vite.config.js` → **el mismo handler** de Netlify. Prod: r
 - `405` método distinto de POST · `400` id ausente o inválido · `403` origen cruzado sin token · `404` id inexistente · `502` fallo de envío (el worker reintenta).
 - Autorización: mismo `Origin`/`Host`, o `Authorization: Bearer $CONFIRMATION_API_TOKEN`.
 
-### `GET|POST /.netlify/functions/check-reminders`
+### `GET|POST /api/check-reminders`
 
-Ejecuta un ciclo completo. Si `CRON_SECRET` está definido, exige `Authorization: Bearer $CRON_SECRET`. Devuelve conteos y detalle. Hoy lo dispara el scheduler declarado en `netlify.toml` (cada 5 min). **No definas `CRON_SECRET` con el scheduler de Netlify**: no manda `Authorization` y la función devolvería `401`, dejando los avisos sin enviar.
+Ejecuta un ciclo completo (`procesarCiclo`). Lo dispara el cron de `vercel.json` cada 5 minutos. Si `CRON_SECRET` está definido, exige `Authorization: Bearer $CRON_SECRET`; en cada disparo del cron Vercel manda esa cabecera sola.
 
-> Al declararla como *scheduled*, Netlify ya no la expone por URL. Si prefieres cron externo (cron-job.org / EasyCron), **quita** el bloque `[functions."check-reminders"]` de `netlify.toml` y vuelve a ser una función HTTP normal.
+- `200` con `{ ok: true, confirmaciones, avisos, recuperados, vencidos, duracion_ms }`.
+- **`500`** con `{ ok: false, fallos: [{ fase, mensaje }] }` si alguna fase no pudo hablar con Supabase, para que el cron quede marcado como fallido en vez de pasar por exitoso con ceros.
+- `405` método distinto de GET/POST · `401` token incorrecto.
 
 ---
 
@@ -289,23 +293,19 @@ Si cambias la paleta, hazlo **solo** en `:root`: badges, alertas y el riel de es
 
 ## 🌍 11. Despliegue
 
-**Netlify**
-- Sitio: <https://recordatorios-fernto.netlify.app> · proyecto `7a66495e-13fb-40f1-81cc-8f1060483b2e` · equipo *ferntomas1's team*. Se linkea con `npx netlify-cli link`, que escribe `.netlify/` (ignorado por git).
-- `netlify.toml`: `command = "npm run build"`, `publish = "dist"`, `functions = "netlify/functions"`, `node_bundler = "esbuild"`.
-- `esbuild` es necesario para que las funciones empaqueten `db.mjs`, `mailer.mjs` y `worker.mjs`, que están **fuera** de la carpeta de funciones (imports relativos `../../`).
-- Variables: todas las de la sección 5 (sin `.env`). Hoy están cargadas en el sitio con `npx netlify-cli env:import .env`. **No definas `CRON_SECRET`** (ver sección 9). Las `VITE_*` se incrustan en el build: si cambian, hay que redesplegar.
-- Redesplegar: `npx netlify-cli deploy --build --prod`. Un deploy de *preview* **no** activa el schedule.
-- `check-reminders` está declarada como *scheduled* cada 5 min. Netlify solo la ejecuta en deploys publicados y ya no la expone por URL (un GET directo devuelve `403`, no es un fallo).
-- Verificación: `npx netlify-cli logs --source functions --function check-reminders --since 10m`. Debe aparecer una invocación cada 5 min con `Duration` y, si falta la migración, el aviso del estado `vencido`. Si `CRON_SECRET` estuviera definido, cada ejecución respondería `401` sin escribir nada en el log de la función: el síntoma es "no llegan avisos" sin errores visibles.
-- **Avisos**: `netlify.toml` declara `[functions."check-reminders"] schedule = "*/5 * * * *"`. Netlify solo lo ejecuta en **deploys publicados** (no en `netlify dev`), así que el ciclo corre como máximo cada 5 minutos.
-- Alternativa: cron externo → `/.netlify/functions/check-reminders` cada minuto, **después de quitar** el bloque `[functions."check-reminders"]` (una función programada no acepta invocación por URL). Si lo use así, define `CRON_SECRET` y manda el `Bearer`.
-- ⚠️ Con el scheduler nativo, `CRON_SECRET` debe quedar **vacío** (Netlify no envía `Authorization`).
-- Límite de 30 s por invocación: con muchos recordatorios a la vez el ciclo podría quedar corto; en ese caso baja la frecuencia o usa el worker 24/7 (`npm run cron`).
+**Vercel**
+- Sitio: <https://recordatorios-flame.vercel.app>. Netlify quedó retirado: no hay `netlify.toml` ni `netlify/functions/`.
+- `vercel.json`: `buildCommand = npm run build`, `outputDirectory = dist` y el cron `*/5 * * * *` sobre `/api/check-reminders`.
+- Variables: todas las de la sección 5, cargadas en *Settings → Environment Variables* (Production y Preview). `.env` no llega al build: sin las `VITE_*` el frontend muestra "Falta configurar VITE_SUPABASE_URL...".
+- Cambiar una variable **no** redespliega: hace falta *Deployments → Redeploy* sin reutilizar el build cache. Las `VITE_*` se hornean en el bundle.
+- ⚠️ Plan **Hobby**: el cron más frecuente permitido es una vez al día y una expresión como `*/5 * * * *` **hace fallar el deploy**. Para cada 5 minutos hace falta Pro, o quitar `crons` de `vercel.json` y disparar `/api/check-reminders` desde un cron externo (GitHub Actions, cron-job.org) con `Authorization: Bearer $CRON_SECRET`.
+- Verificación: `curl -i https://recordatorios-flame.vercel.app/api/check-reminders` (con el `Bearer` si hay `CRON_SECRET`). Debe devolver `200` con conteos; los logs salen en *Deployments → Functions*.
+- Límite de 60 s por invocación (`maxDuration` en el handler): con muchos recordatorios a la vez el ciclo podría quedar corto; en ese caso usa el worker 24/7 (`npm run cron`).
 - Con anticipaciones cortas (15 min) el aviso puede llegar hasta 5 minutos tarde: la vista SQL exige que la ventana esté abierta, no puntualidad exacta.
 
 **Base de datos**
 - Instalación nueva: `supabase_schema.sql`.
-- Base existente: `supabase_migration.sql` (idempotente, no borra datos). Habilita `vencido` y cierra el `DELETE` anónimo.
+- Base existente: `supabase_migration.sql` (idempotente, no borra datos). Crea `logs_envios`, agrega `dia_ancla` con su trigger, habilita `vencido` y recrea la vista.
 
 **Worker 24/7 alternativo**
 `npm run cron` en Render/Railway/VPS. No ejecutes el worker y el cron HTTP a la vez salvo que quieras redundancia: está protegido contra duplicados, pero multiplica el tráfico.
@@ -323,7 +323,7 @@ Si cambias la paleta, hazlo **solo** en `:root`: badges, alertas y el riel de es
 **Pendiente / requiere acción del dueño**
 1. **Rotar la App Password de Gmail**: la anterior quedó en el historial de git (commit `447bad3`). Quitarla del archivo no basta: hay que revocarla en Google y crear otra.
 2. **Añadir autenticación** si el sitio es público: hoy cualquier visitante lee todos los recordatorios.
-3. Definir `CRON_SECRET` y `CONFIRMATION_API_TOKEN` en producción.
+3. Definir `CRON_SECRET` en Vercel (protege `/api/check-reminders`). `CONFIRMATION_API_TOKEN` es opcional.
 
 ---
 
@@ -338,4 +338,4 @@ Si cambias la paleta, hazlo **solo** en `:root`: badges, alertas y el riel de es
 7. Si añades un estado a `estado`, actualiza el `CHECK`, `ESTADO_CONFIG` en `App.jsx`, la clase `.badge--<estado>` en `index.css` y `FILTROS`.
 8. Antes de tocar la estética, revisa la sección 10: la paleta vive en `:root` y los componentes ya existen. Evita volver a estilos inline con colores literales.
 9. Los iconos son SVG propios (`TRAZOS`). No introduzcas una librería de iconos ni emoji nuevos para acciones.
-10. Si un aviso "no llega", comprueba **primero** que exista un ciclo ejecutándose (`npm run cron` o el schedule de Netlify) antes de tocar `mailer.mjs`: el envío está probado de extremo a extremo (correo real, `estado → enviado`) y el fallo habitual es que nadie arranca el worker.
+10. Si un aviso "no llega", comprueba **primero** que exista un ciclo ejecutándose (`npm run cron` o el cron de Vercel) antes de tocar `mailer.mjs`: el envío está probado de extremo a extremo (correo real, `estado → enviado`) y el fallo habitual es que nadie arranca el worker.

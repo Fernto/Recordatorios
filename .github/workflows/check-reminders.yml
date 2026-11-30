@@ -1,0 +1,51 @@
+# Ciclo de recordatorios: el cron vive aquí, no en vercel.json.
+#
+# GitHub Actions es gratis y no depende del plan de Vercel: un `crons` con
+# `*/5 * * * *` en vercel.json hace fallar el deploy en el plan Hobby (ahí el
+# mínimo es una vez al día). Este workflow hace lo mismo con un curl autenticado.
+#
+# Configuración en el repo:
+#   - Secret  CRON_SECRET  → el mismo valor que tiene la variable en Vercel
+#   - Variable APP_URL     → opcional, por defecto la URL de producción
+name: Ciclo de recordatorios
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+# Si un ciclo tarda más de 5 minutos, el siguiente espera en vez de solaparse.
+concurrency:
+  group: check-reminders
+  cancel-in-progress: false
+
+jobs:
+  ciclo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Disparar /api/check-reminders
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+
+          APP_URL="${APP_URL:-https://recordatorios-flame.vercel.app}"
+
+          if [ -z "${CRON_SECRET}" ]; then
+            echo "::error::Falta el secret CRON_SECRET (Settings → Secrets and variables → Actions)."
+            exit 1
+          fi
+
+          codigo=$(curl -sS --max-time 90 -o respuesta.json -w '%{http_code}' \
+            -X POST "${APP_URL%/}/api/check-reminders" \
+            -H "Authorization: Bearer ${CRON_SECRET}")
+
+          echo "HTTP ${codigo}"
+          cat respuesta.json
+
+          if [ "${codigo}" -lt 200 ] || [ "${codigo}" -ge 300 ]; then
+            echo "::error::El ciclo respondió HTTP ${codigo}"
+            exit 1
+          fi

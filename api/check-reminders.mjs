@@ -2,9 +2,9 @@
 // Vercel Cron → ciclo completo del motor: recuperar recurrencias atrasadas,
 // vencer recordatorios sin enviar, mandar confirmaciones y avisos.
 //
-// No reimplementa nada: usa `procesarCiclo` del worker compartido, el mismo que
-// usaba la función programada de Netlify. Vercel empaqueta los imports de
-// ../worker.mjs (y sus dependencias db.mjs / mailer.mjs) con esbuild.
+// No reimplementa nada: usa `procesarCiclo` del worker compartido, igual que
+// `cron.mjs`. Vercel empaqueta los imports de ../worker.mjs (y sus
+// dependencias db.mjs / mailer.mjs) con esbuild.
 import { procesarCiclo } from '../worker.mjs';
 
 /**
