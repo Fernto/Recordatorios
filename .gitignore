@@ -4,5 +4,8 @@ dist/
 *.local
 
 
+# Estado local de Netlify CLI (sitio retirado, pero el link sigue en disco)
+.netlify/
+
 # Logs locales
 *.log

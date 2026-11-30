@@ -26,5 +26,3 @@ export const supabase = createClient(supabaseUrl, supabaseKey, {
   // construir el cliente de realtime aunque no lo usemos.
   realtime: { transport: WebSocket },
 });
-
-export const usaServiceRole = Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY);

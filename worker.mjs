@@ -121,6 +121,7 @@ async function recuperarRecurrenciasPerdidas(ahora, resumen, log) {
   }
 
   if (error) {
+    resumen.errores.push({ fase: 'recurrencias', mensaje: error.message });
     log(`❌ No se pudieron revisar recurrencias atrasadas: ${error.message}`);
     return;
   }
@@ -157,6 +158,7 @@ async function vencerRecordatoriosAtrasados(ahora, resumen, log) {
     .lt('fecha_hora', limite);
 
   if (error) {
+    resumen.errores.push({ fase: 'vencimiento', mensaje: error.message });
     log(`❌ No se pudieron revisar recordatorios atrasados: ${error.message}`);
     return;
   }
@@ -176,6 +178,7 @@ async function vencerRecordatoriosAtrasados(ahora, resumen, log) {
           'Ejecuta supabase_migration.sql para habilitarlo (se sigue trabajando sin él).'
       );
     } else {
+      resumen.errores.push({ fase: 'vencimiento', mensaje: errUpd.message });
       log(`❌ No se pudieron marcar recordatorios vencidos: ${errUpd.message}`);
     }
     return;
@@ -197,6 +200,7 @@ async function enviarConfirmacionesPendientes(resumen, log) {
     .limit(20);
 
   if (error) {
+    resumen.errores.push({ fase: 'confirmaciones', mensaje: error.message });
     log(`❌ No se pudieron buscar confirmaciones pendientes: ${error.message}`);
     return;
   }
@@ -219,6 +223,7 @@ async function enviarAvisosPendientes(ahora, resumen, log) {
   const { data, error } = await supabase.from('v_recordatorios_pendientes').select('*');
 
   if (error) {
+    resumen.errores.push({ fase: 'avisos', mensaje: error.message });
     log(`❌ No se pudieron consultar los recordatorios pendientes: ${error.message}`);
     return;
   }
@@ -266,20 +271,20 @@ async function enviarAvisosPendientes(ahora, resumen, log) {
  * Lo usan tanto cron.mjs como la función serverless de Vercel.
  */
 export async function procesarCiclo({ ahora = new Date(), log } = {}) {
-  // Sin la service role key `db.mjs` cae a la clave anónima y RLS bloquea los
-  // UPDATE del ciclo (marcar enviado, reprogramar, vencer). El error que devuelve
-  // Postgres en ese caso no dice qué variable falta, así que lo comprobamos
-  // antes de tocar la base y nombramos la variable.
+  // El ciclo tiene que correr con la clave de servicio: si falta, `db.mjs` cae a
+  // la anon key, que es pública y cuyo alcance depende de las políticas RLS del
+  // proyecto. Se comprueba antes de tocar la base para nombrar la variable que
+  // falta, en vez de devolver un fallo genérico más adelante.
   if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
     throw new Error(
-      'Falta SUPABASE_SERVICE_ROLE_KEY en el entorno del servidor: sin esa variable el ' +
-        'ciclo trabaja con la clave anónima y RLS bloquea marcar enviado, reprogramar y ' +
-        'vencer. Cargala en Vercel → Settings → Environment Variables (Production y Preview).'
+      'Falta SUPABASE_SERVICE_ROLE_KEY en el entorno del servidor: el ciclo no debe ' +
+        'correr con la anon key, que es pública y su acceso depende de las políticas RLS. ' +
+        'Cargala en Vercel → Settings → Environment Variables (Production y Preview).'
     );
   }
 
   const registrar = log || ((mensaje) => console.log(mensaje));
-  const resumen = { recuperados: [], vencidos: [], confirmaciones: [], avisos: [] };
+  const resumen = { recuperados: [], vencidos: [], confirmaciones: [], avisos: [], errores: [] };
 
   await recuperarRecurrenciasPerdidas(ahora, resumen, registrar);
   await vencerRecordatoriosAtrasados(ahora, resumen, registrar);
